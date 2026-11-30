@@ -770,6 +770,11 @@ int ddsi_sock_waitset_next_event (struct ddsi_sock_waitset_ctx * ctx, struct dds
 
 #elif MODE_SEL == MODE_SELECT
 
+#ifdef __QNXNTO__
+#include <errno.h>
+#include <poll.h>
+#endif
+
 #ifdef __VXWORKS__
 #include <pipeDrv.h>
 #include <ioLib.h>
@@ -807,7 +812,11 @@ struct ddsi_sock_waitset_ctx
 {
   ddsi_sock_waitset_set_t set;     /* set of connections and descriptors */
   unsigned index;            /* cursor for enumerating */
+#ifdef __QNXNTO__
+  struct pollfd *pollfds;     /* readiness for the current snapshot */
+#else
   fd_set rdset;              /* read file descriptors */
+#endif
 };
 
 struct ddsi_sock_waitset
@@ -917,12 +926,19 @@ static void ddsi_sock_waitset_free_set (ddsi_sock_waitset_set_t * set)
 static void ddsi_sock_waitset_new_ctx (struct ddsi_sock_waitset_ctx * ctx)
 {
   ddsi_sock_waitset_new_set (&ctx->set);
+#ifdef __QNXNTO__
+  ctx->pollfds = ddsrt_malloc (ctx->set.sz * sizeof (*ctx->pollfds));
+#else
   FD_ZERO (&ctx->rdset);
+#endif
 }
 
 static void ddsi_sock_waitset_free_ctx (struct ddsi_sock_waitset_ctx * ctx)
 {
   ddsi_sock_waitset_free_set (&ctx->set);
+#ifdef __QNXNTO__
+  ddsrt_free (ctx->pollfds);
+#endif
 }
 
 struct ddsi_sock_waitset * ddsi_sock_waitset_new (void)
@@ -965,7 +981,7 @@ struct ddsi_sock_waitset * ddsi_sock_waitset_new (void)
   (void) fcntl (ws->pipe[0], F_SETFD, fcntl (ws->pipe[0], F_GETFD) | FD_CLOEXEC);
   (void) fcntl (ws->pipe[1], F_SETFD, fcntl (ws->pipe[1], F_GETFD) | FD_CLOEXEC);
 #endif
-#if !defined(LWIP_SOCKET)
+#if !defined(LWIP_SOCKET) && !defined(__QNXNTO__)
   FD_SET (ws->set.fds[0], &ws->ctx.rdset);
 #endif
 #if !defined(_WIN32)
@@ -1035,7 +1051,9 @@ int ddsi_sock_waitset_add (struct ddsi_sock_waitset * ws, struct ddsi_tran_conn 
 
 #if ! defined (_WIN32)
   assert (handle >= 0);
+#ifndef __QNXNTO__
   assert (handle < FD_SETSIZE);
+#endif
 #endif
 
   ddsrt_mutex_lock (&ws->mutex);
@@ -1104,29 +1122,35 @@ void ddsi_sock_waitset_remove (struct ddsi_sock_waitset * ws, struct ddsi_tran_c
 struct ddsi_sock_waitset_ctx * ddsi_sock_waitset_wait (struct ddsi_sock_waitset * ws)
 {
   unsigned u;
+#ifndef __QNXNTO__
 #if !_WIN32
   int fdmax;
 #endif
   fd_set * rdset = NULL;
+#endif
   struct ddsi_sock_waitset_ctx * ctx = &ws->ctx;
   ddsi_sock_waitset_set_t * dst = &ctx->set;
   ddsi_sock_waitset_set_t * src = &ws->set;
 
   ddsrt_mutex_lock (&ws->mutex);
 
-#if !_WIN32
+#if !_WIN32 && !defined(__QNXNTO__)
   fdmax = ws->fdmax_plus_1;
 #endif
 
   /* Copy context to working context */
 
-  while (dst->sz < src->sz)
+  if (dst->sz < src->sz)
   {
-    ddsi_sock_waitset_grow (dst);
+    while (dst->sz < src->sz)
+      ddsi_sock_waitset_grow (dst);
+#ifdef __QNXNTO__
+    ctx->pollfds = ddsrt_realloc (ctx->pollfds, dst->sz * sizeof (*ctx->pollfds));
+#endif
   }
   dst->n = src->n;
 
-  for (u = 0; u < src->sz; u++)
+  for (u = 0; u < src->n; u++)
   {
     dst->conns[u] = src->conns[u];
     dst->fds[u] = src->fds[u];
@@ -1134,6 +1158,23 @@ struct ddsi_sock_waitset_ctx * ddsi_sock_waitset_wait (struct ddsi_sock_waitset 
 
   ddsrt_mutex_unlock (&ws->mutex);
 
+#ifdef __QNXNTO__
+  /* QNX can allocate descriptors beyond FD_SETSIZE. poll() works on the
+     descriptor values directly instead of indexing a fixed-size fd_set. */
+  for (u = 0; u < dst->n; u++)
+  {
+    ctx->pollfds[u].fd = dst->fds[u];
+    ctx->pollfds[u].events = POLLIN;
+    ctx->pollfds[u].revents = 0;
+  }
+  int rc;
+  do
+  {
+    rc = poll (ctx->pollfds, (nfds_t) dst->n, -1);
+  } while (rc < 0 && errno == EINTR);
+  if (rc < 0)
+    DDS_WARNING ("ddsi_sock_waitset_wait: poll failed, errno = %d", errno);
+#else
   /* Copy file descriptors into select read set */
 
   rdset = &ctx->rdset;
@@ -1162,13 +1203,18 @@ struct ddsi_sock_waitset_ctx * ddsi_sock_waitset_wait (struct ddsi_sock_waitset 
       break;
     }
   } while (rc < 0);
+#endif
 
   if (rc > 0)
   {
     /* this simply skips the trigger fd */
     ctx->index = 1;
 #if !defined(LWIP_SOCKET)
+#ifdef __QNXNTO__
+    if (ctx->pollfds[0].revents & POLLIN)
+#else
     if (FD_ISSET (dst->fds[0], rdset))
+#endif
     {
       char buf;
       int n1;
@@ -1199,11 +1245,19 @@ int ddsi_sock_waitset_next_event (struct ddsi_sock_waitset_ctx * ctx, struct dds
   while (ctx->index < ctx->set.n)
   {
     unsigned idx = ctx->index++;
+#ifndef __QNXNTO__
     ddsrt_socket_t fd = ctx->set.fds[idx];
+#endif
 #if !defined(LWIP_SOCKET) /* && !defined(__ZEPHYR__) */
     assert(idx > 0);
 #endif
+#ifdef __QNXNTO__
+    /* Report hangup and errors as readiness so the receiver can close the
+       connection, just as for a readable socket at EOF. */
+    if (ctx->pollfds[idx].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL))
+#else
     if (FD_ISSET (fd, &ctx->rdset))
+#endif
     {
       *conn = ctx->set.conns[idx];
 

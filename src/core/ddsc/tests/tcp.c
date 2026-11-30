@@ -11,6 +11,12 @@
 #include <stdio.h>
 #include <ctype.h>
 
+#ifdef __QNXNTO__
+#include <fcntl.h>
+#include <sys/select.h>
+#include <unistd.h>
+#endif
+
 #include "dds/ddsi/ddsi_protocol.h"
 #include "dds/ddsi/ddsi_thread.h"
 #include "dds/ddsrt/time.h"
@@ -148,6 +154,32 @@ static void do_basic_write (dds_entity_t rd, dds_entity_t wr, void *varg)
 CU_Test (ddsc_tcp, basic)
 {
   do_tcp (do_basic_write, NULL);
+#if defined(__QNXNTO__) && defined(DDS_HAS_TCP)
+  /* Consume low descriptor numbers so the sockets and waitset trigger pipe
+     of the next domain are allocated at or above FD_SETSIZE. */
+  int *fds = ddsrt_malloc (FD_SETSIZE * sizeof (*fds));
+  size_t n = 0;
+  bool reached = false;
+  while (n < FD_SETSIZE)
+  {
+    const int fd = open ("/dev/null", O_RDONLY);
+    if (fd < 0)
+      break;
+    fds[n++] = fd;
+    if (fd >= FD_SETSIZE - 1)
+    {
+      reached = true;
+      break;
+    }
+  }
+  if (reached)
+    do_tcp (do_basic_write, NULL);
+  else
+    tprintf ("High-FD exercise unavailable: descriptor limit reached before FD_SETSIZE\n");
+  while (n > 0)
+    (void) close (fds[--n]);
+  ddsrt_free (fds);
+#endif
 }
 
 struct inject_arg {

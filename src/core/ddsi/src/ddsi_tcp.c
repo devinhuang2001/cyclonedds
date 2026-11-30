@@ -12,6 +12,12 @@
 #include <assert.h>
 #include <string.h>
 
+#ifdef __QNXNTO__
+#include <errno.h>
+#include <limits.h>
+#include <poll.h>
+#endif
+
 #include "dds/features.h"
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/log.h"
@@ -442,6 +448,26 @@ static dds_return_t ddsi_tcp_conn_read_ssl (ddsi_tcp_conn_t tcp, void * buf, siz
 static bool ddsi_tcp_select (struct ddsi_domaingv const * const gv, ddsrt_socket_t sock, bool read, size_t pos, int64_t timeout)
 {
   dds_return_t rc;
+#ifdef __QNXNTO__
+  /* Avoid FD_SET on QNX where a socket may exceed FD_SETSIZE. Round up
+     positive durations and split finite waits that exceed poll's int range. */
+  struct pollfd pfd = { .fd = sock, .events = read ? POLLIN : POLLOUT };
+  int64_t ms = timeout / DDS_NSECS_IN_MSEC + (timeout % DDS_NSECS_IN_MSEC != 0);
+  GVLOG (DDS_LC_TCP, "tcp blocked %s: sock %d\n", read ? "read" : "write", (int) sock);
+  do
+  {
+    const int wait_ms = timeout == DDS_INFINITY ? -1 : (ms > INT_MAX ? INT_MAX : (int) ms);
+    do
+    {
+      rc = poll (&pfd, 1, wait_ms);
+    } while (rc < 0 && errno == EINTR);
+    if (rc != 0 || ms <= INT_MAX || timeout == DDS_INFINITY)
+      break;
+    ms -= INT_MAX;
+  } while (true);
+  if (rc > 0 && (pfd.revents & POLLNVAL))
+    rc = DDS_RETCODE_ERROR;
+#else
   fd_set fds;
   fd_set *rdset = read ? &fds : NULL;
   fd_set *wrset = read ? NULL : &fds;
@@ -460,6 +486,7 @@ static bool ddsi_tcp_select (struct ddsi_domaingv const * const gv, ddsrt_socket
   do {
     rc = ddsrt_select (sock + 1, rdset, wrset, NULL, tval);
   } while (rc == DDS_RETCODE_INTERRUPTED);
+#endif
 
   if (rc < 0)
   {
