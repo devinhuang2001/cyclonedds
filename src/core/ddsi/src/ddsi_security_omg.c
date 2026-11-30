@@ -1257,7 +1257,7 @@ void ddsi_omg_security_deregister_participant (struct ddsi_participant *pp)
    * A callback is scheduled to be called after some delay to cleanup this
    * crypto handle.
    */
-  if (pp->sec_attr->crypto_handle != DDS_SECURITY_HANDLE_NIL) {
+  if (pp->sec_attr != NULL && pp->sec_attr->crypto_handle != DDS_SECURITY_HANDLE_NIL) {
     struct cleanup_participant_sec_attributes_arg *arg = ddsrt_malloc (sizeof (*arg));
     arg->crypto_handle = pp->sec_attr->crypto_handle;
     arg->gv = pp->e.gv;

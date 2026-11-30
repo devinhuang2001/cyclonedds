@@ -997,3 +997,38 @@ CU_Test(ddssec_config, config_qos_override_crl, .init = ddsrt_init, .fini = ddsr
   /* All traces should have been provided. */
   CU_ASSERT_EQ_FATAL (found, 0x3fffff);
 }
+
+/* Loading security plugins for one participant must not make deregistration
+   assume that other participants in the same domain have security attributes. */
+CU_Test(ddssec_config, mixed_participant_cleanup, .init = ddsrt_init, .fini = ddsrt_fini, .timeout = 30)
+{
+  const dds_entity_t domain = create_domain_with_test_config (0, default_config);
+  CU_ASSERT_GT_FATAL (domain, 0);
+  const dds_entity_t unsecured = dds_create_participant (0, NULL, NULL);
+  CU_ASSERT_GT_FATAL (unsecured, 0);
+
+  dds_qos_t *qos = dds_create_qos ();
+  CU_ASSERT_NEQ_FATAL (qos, NULL);
+  dds_qset_prop(qos, DDS_SEC_PROP_AUTH_LIBRARY_PATH, WRAPPERLIB_PATH("dds_security_authentication_wrapper")"");
+  dds_qset_prop(qos, DDS_SEC_PROP_AUTH_LIBRARY_INIT, "init_test_authentication_all_ok");
+  dds_qset_prop(qos, DDS_SEC_PROP_AUTH_LIBRARY_FINALIZE, "finalize_test_authentication_all_ok");
+  dds_qset_prop(qos, DDS_SEC_PROP_CRYPTO_LIBRARY_PATH, WRAPPERLIB_PATH("dds_security_cryptography_wrapper")"");
+  dds_qset_prop(qos, DDS_SEC_PROP_CRYPTO_LIBRARY_INIT, "init_test_cryptography_all_ok");
+  dds_qset_prop(qos, DDS_SEC_PROP_CRYPTO_LIBRARY_FINALIZE, "finalize_test_cryptography_all_ok");
+  dds_qset_prop(qos, DDS_SEC_PROP_ACCESS_LIBRARY_PATH, WRAPPERLIB_PATH("dds_security_access_control_wrapper")"");
+  dds_qset_prop(qos, DDS_SEC_PROP_ACCESS_LIBRARY_INIT, "init_test_access_control_all_ok");
+  dds_qset_prop(qos, DDS_SEC_PROP_ACCESS_LIBRARY_FINALIZE, "finalize_test_access_control_all_ok");
+  dds_qset_prop(qos, DDS_SEC_PROP_AUTH_IDENTITY_CA, ""TEST_IDENTITY_CA_CERTIFICATE_DUMMY"");
+  dds_qset_prop(qos, DDS_SEC_PROP_AUTH_PRIV_KEY, ""TEST_IDENTITY_PRIVATE_KEY_DUMMY"");
+  dds_qset_prop(qos, DDS_SEC_PROP_AUTH_IDENTITY_CERT, ""TEST_IDENTITY_CERTIFICATE_DUMMY"");
+  dds_qset_prop(qos, DDS_SEC_PROP_ACCESS_PERMISSIONS_CA, "file:Permissions_CA.pem");
+  dds_qset_prop(qos, DDS_SEC_PROP_ACCESS_GOVERNANCE, "file:Governance.p7s");
+  dds_qset_prop(qos, DDS_SEC_PROP_ACCESS_PERMISSIONS, "file:Permissions.p7s");
+  const dds_entity_t secured = dds_create_participant (0, qos, NULL);
+  CU_ASSERT_GT_FATAL (secured, 0);
+  dds_delete_qos (qos);
+
+  CU_ASSERT_EQ_FATAL (dds_delete (unsecured), DDS_RETCODE_OK);
+  /* Domain deletion also waits for asynchronous DDSI participant cleanup. */
+  CU_ASSERT_EQ_FATAL (dds_delete (domain), DDS_RETCODE_OK);
+}
