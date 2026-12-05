@@ -17,6 +17,8 @@
 #include "dds/ddsrt/environ.h"
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsi/ddsi_xqos.h"
+#include "dds__entity.h"
+#include "ddsi__gc.h"
 #include "ddsi__misc.h"
 #include "dds/security/dds_security_api_defs.h"
 #include "common/config_env.h"
@@ -996,4 +998,44 @@ CU_Test(ddssec_config, config_qos_override_crl, .init = ddsrt_init, .fini = ddsr
 
   /* All traces should have been provided. */
   CU_ASSERT_EQ_FATAL (found, 0x3fffff);
+}
+
+/* Loading plugins for a second participant must not give the first one
+ * a crypto handle that it does not own. */
+CU_Test(ddssec_config, mixed_security_participant_cleanup, .init = ddsrt_init, .fini = ddsrt_fini, .timeout = 30)
+{
+  dds_qos_t *qos;
+  dds_entity_t domain = create_domain_with_test_config(0, default_config);
+  CU_ASSERT_GT_FATAL (domain, 0);
+  dds_entity_t unsecured = dds_create_participant(0, NULL, NULL);
+  CU_ASSERT_GT_FATAL (unsecured, 0);
+
+  CU_ASSERT_NEQ_FATAL (qos = dds_create_qos(), NULL);
+  dds_qset_prop(qos, DDS_SEC_PROP_AUTH_LIBRARY_PATH, WRAPPERLIB_PATH("dds_security_authentication_wrapper"));
+  dds_qset_prop(qos, DDS_SEC_PROP_AUTH_LIBRARY_INIT, "init_test_authentication_all_ok");
+  dds_qset_prop(qos, DDS_SEC_PROP_AUTH_LIBRARY_FINALIZE, "finalize_test_authentication_all_ok");
+  dds_qset_prop(qos, DDS_SEC_PROP_CRYPTO_LIBRARY_PATH, WRAPPERLIB_PATH("dds_security_cryptography_wrapper"));
+  dds_qset_prop(qos, DDS_SEC_PROP_CRYPTO_LIBRARY_INIT, "init_test_cryptography_all_ok");
+  dds_qset_prop(qos, DDS_SEC_PROP_CRYPTO_LIBRARY_FINALIZE, "finalize_test_cryptography_all_ok");
+  dds_qset_prop(qos, DDS_SEC_PROP_ACCESS_LIBRARY_PATH, WRAPPERLIB_PATH("dds_security_access_control_wrapper"));
+  dds_qset_prop(qos, DDS_SEC_PROP_ACCESS_LIBRARY_INIT, "init_test_access_control_all_ok");
+  dds_qset_prop(qos, DDS_SEC_PROP_ACCESS_LIBRARY_FINALIZE, "finalize_test_access_control_all_ok");
+  dds_qset_prop(qos, DDS_SEC_PROP_AUTH_IDENTITY_CA, TEST_IDENTITY_CA_CERTIFICATE_DUMMY);
+  dds_qset_prop(qos, DDS_SEC_PROP_AUTH_PRIV_KEY, TEST_IDENTITY_PRIVATE_KEY_DUMMY);
+  dds_qset_prop(qos, DDS_SEC_PROP_AUTH_IDENTITY_CERT, TEST_IDENTITY_CERTIFICATE_DUMMY);
+  dds_qset_prop(qos, DDS_SEC_PROP_ACCESS_PERMISSIONS_CA, "file:Permissions_CA.pem");
+  dds_qset_prop(qos, DDS_SEC_PROP_ACCESS_GOVERNANCE, "file:Governance.p7s");
+  dds_qset_prop(qos, DDS_SEC_PROP_ACCESS_PERMISSIONS, "file:Permissions.p7s");
+  dds_entity_t secured = dds_create_participant(0, qos, NULL);
+  CU_ASSERT_GT_FATAL (secured, 0);
+  dds_delete_qos(qos);
+
+  CU_ASSERT_EQ_FATAL (dds_delete(unsecured), DDS_RETCODE_OK);
+  /* Wait for DDSI cleanup while the secured participant is still alive. */
+  struct dds_entity *entity;
+  CU_ASSERT_EQ_FATAL (dds_entity_pin (secured, &entity), DDS_RETCODE_OK);
+  ddsi_gcreq_queue_drain (entity->m_domain->gv.gcreq_queue);
+  dds_entity_unpin (entity);
+  CU_ASSERT_EQ_FATAL (dds_delete(secured), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_delete(domain), DDS_RETCODE_OK);
 }
