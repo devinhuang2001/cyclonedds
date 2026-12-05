@@ -17,6 +17,8 @@
 #include "dds/ddsrt/environ.h"
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsi/ddsi_xqos.h"
+#include "dds__entity.h"
+#include "ddsi__gc.h"
 #include "ddsi__misc.h"
 #include "dds/security/dds_security_api_defs.h"
 #include "common/config_env.h"
@@ -1000,7 +1002,7 @@ CU_Test(ddssec_config, config_qos_override_crl, .init = ddsrt_init, .fini = ddsr
 
 /* Loading plugins for a second participant must not give the first one
  * a crypto handle that it does not own. */
-CU_Test(ddssec_config, mixed_security_participant_cleanup, .init = ddsrt_init, .fini = ddsrt_fini)
+CU_Test(ddssec_config, mixed_security_participant_cleanup, .init = ddsrt_init, .fini = ddsrt_fini, .timeout = 30)
 {
   dds_qos_t *qos;
   dds_entity_t domain = create_domain_with_test_config(0, default_config);
@@ -1029,9 +1031,11 @@ CU_Test(ddssec_config, mixed_security_participant_cleanup, .init = ddsrt_init, .
   dds_delete_qos(qos);
 
   CU_ASSERT_EQ_FATAL (dds_delete(unsecured), DDS_RETCODE_OK);
-  /* Keep the secured participant alive while the GC thread processes the
-     first deletion. */
-  dds_sleepfor(DDS_MSECS(100));
+  /* Wait for DDSI cleanup while the secured participant is still alive. */
+  struct dds_entity *entity;
+  CU_ASSERT_EQ_FATAL (dds_entity_pin (secured, &entity), DDS_RETCODE_OK);
+  ddsi_gcreq_queue_drain (entity->m_domain->gv.gcreq_queue);
+  dds_entity_unpin (entity);
   CU_ASSERT_EQ_FATAL (dds_delete(secured), DDS_RETCODE_OK);
   CU_ASSERT_EQ_FATAL (dds_delete(domain), DDS_RETCODE_OK);
 }
