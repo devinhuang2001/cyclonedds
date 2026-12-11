@@ -563,3 +563,60 @@ CU_Test (ddsi_receive_packet, data_with_bad_octetsToInlineQos)
   receive_packet_fini ();
   CU_ASSERT_EQ (ddsrt_atomic_ld32 (&logger_arg.match), 1);
 }
+
+CU_Test (ddsi_receive_packet, heartbeat_sequence_bounds)
+{
+  /* Exercise validation through the receive path.  Use an unknown writer
+     so that accepted heartbeats cannot change a matched reader's state. */
+  const struct {
+    uint64_t first, last;
+    bool malformed;
+  } cases[] = {
+    { 1, 0, false },
+    { 1, 1, false },
+    { 10, 9, false },
+    { 10, 8, true },
+    { 0, 0, true },
+    { UINT64_MAX, UINT64_MAX, true },
+    { 1, UINT64_MAX, true },
+    { UINT64_C(0x8000000000000000), UINT64_C(0x8000000000000000), true },
+    { DDSI_MAX_SEQ_NUMBER, DDSI_MAX_SEQ_NUMBER, false }
+  };
+  setup_and_start ();
+
+  struct ddsi_network_packet_info pktinfo;
+  ddsi_conn_locator (gv.xmit_conns_meta[0], &pktinfo.src);
+  pktinfo.dst.kind = DDSI_LOCATOR_KIND_INVALID;
+  pktinfo.if_index = 0;
+  struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
+
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  {
+    const unsigned char be[] = {
+      'R', 'T', 'P', 'S', 2, 5, 1, 1,
+      1, 1, 0x5c, 0x45, 0x1f, 0x8c, 0x14, 0xb5, 0xdf, 0x19, 0xb3, 0xbd,
+      DDSI_RTPS_SMID_HEARTBEAT, 0, SER16BE (7 * 4),
+      SER32BE (0), SER32BE (0x80000002),
+      SER64BE (cases[i].first), SER64BE (cases[i].last), SER32BE (1)
+    };
+    const unsigned char native[] = {
+      'R', 'T', 'P', 'S', 2, 5, 1, 1,
+      1, 1, 0x5c, 0x45, 0x1f, 0x8c, 0x14, 0xb5, 0xdf, 0x19, 0xb3, 0xbd,
+      DDSI_RTPS_SMID_HEARTBEAT, (DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN ? 1 : 0), SER16 (7 * 4),
+      SER32BE (0), SER32BE (0x80000002),
+      SER32 (cases[i].first >> 32), SER32 (cases[i].first),
+      SER32 (cases[i].last >> 32), SER32 (cases[i].last), SER32 (1)
+    };
+    for (size_t j = 0; j < 2; j++)
+    {
+      ddsrt_atomic_st32 (&logger_arg.match, 0);
+      struct ddsi_rmsg *rmsg = ddsi_rmsg_new (rbufpool);
+      memcpy (DDSI_RMSG_PAYLOAD (rmsg), j == 0 ? be : native, sizeof (be));
+      ddsi_rmsg_setsize (rmsg, (uint32_t) sizeof (be));
+      ddsi_handle_rtps_message (thrst, &gv, gv.data_conn_uc[0], NULL, rbufpool, rmsg, sizeof (be), &pktinfo);
+      ddsi_rmsg_commit (rmsg);
+      CU_ASSERT_EQ (ddsrt_atomic_ld32 (&logger_arg.match), cases[i].malformed ? 1u : 0u);
+    }
+  }
+  stop_and_teardown ();
+}
